@@ -11,6 +11,9 @@ mod others;
 ))]
 pub use others::Verifier;
 
+#[cfg(any(windows, target_vendor = "apple"))]
+mod env;
+
 #[cfg(target_vendor = "apple")]
 mod apple;
 

@@ -23,6 +23,9 @@ pub struct Verifier {
 impl Verifier {
     /// Creates a new verifier whose certificate validation is provided by
     /// WebPKI, using root certificates provided by the platform.
+    ///
+    /// On Linux/BSD, if `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, certificates are loaded only from
+    /// those locations instead of the system store (see `rustls-native-certs`).
     #[cfg_attr(docsrs, doc(cfg(all())))]
     pub fn new(crypto_provider: Arc<CryptoProvider>) -> Result<Self, TlsError> {
         Self::new_inner([], None, crypto_provider)

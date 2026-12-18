@@ -250,12 +250,19 @@ struct CertEngine {
 }
 
 impl CertEngine {
+    /// `env_roots` are best-effort: certificates the store rejects are logged and skipped.
     fn new_with_extra_roots(
         roots: impl IntoIterator<Item = pki_types::CertificateDer<'static>>,
+        env_roots: impl IntoIterator<Item = pki_types::CertificateDer<'static>>,
     ) -> Result<Self, TlsError> {
         let mut exclusive_store = CertificateStore::new()?;
         for root in roots {
             exclusive_store.add_cert(&root)?;
+        }
+        for root in env_roots {
+            if let Err(err) = exclusive_store.add_cert(&root) {
+                log::warn!("Ignoring invalid certificate from SSL_CERT_FILE/SSL_CERT_DIR: {err}");
+            }
         }
 
         let mut config = CERT_CHAIN_ENGINE_CONFIG::zeroed_with_size();
@@ -530,29 +537,51 @@ pub struct Verifier {
 impl Verifier {
     /// Creates a new instance of a TLS certificate verifier that utilizes the
     /// Windows certificate facilities.
+    ///
+    /// Certificates from the `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables are trusted
+    /// in addition to the system roots. Problems loading them are logged and otherwise ignored.
     #[cfg_attr(docsrs, doc(cfg(all())))]
     pub fn new(crypto_provider: Arc<CryptoProvider>) -> Result<Self, TlsError> {
-        Ok(Self {
-            #[cfg(any(test, feature = "ffi-testing", feature = "dbg"))]
-            test_only_root_ca_override: None,
-            crypto_provider,
-            extra_roots: None,
-        })
+        Self::new_inner([], crypto_provider)
     }
 
     /// Creates a new instance of a TLS certificate verifier that utilizes the
     /// Windows certificate facilities and augmented by the provided extra root certificates.
+    ///
+    /// Roots from the `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables are trusted as well.
     #[cfg_attr(docsrs, doc(cfg(not(target_os = "android"))))]
     pub fn new_with_extra_roots(
         roots: impl IntoIterator<Item = pki_types::CertificateDer<'static>>,
         crypto_provider: Arc<CryptoProvider>,
     ) -> Result<Self, TlsError> {
-        let cert_engine = CertEngine::new_with_extra_roots(roots)?;
+        Self::new_inner(roots, crypto_provider)
+    }
+
+    fn new_inner(
+        roots: impl IntoIterator<Item = pki_types::CertificateDer<'static>>,
+        crypto_provider: Arc<CryptoProvider>,
+    ) -> Result<Self, TlsError> {
+        let roots: Vec<_> = roots.into_iter().collect();
+        let env_roots = super::env::load_env_roots();
+
+        let extra_roots = if roots.is_empty() && env_roots.is_empty() {
+            None
+        } else if roots.is_empty() {
+            // Problems with env roots alone must not prevent creating a verifier.
+            CertEngine::new_with_extra_roots([], env_roots)
+                .inspect_err(|err| {
+                    log::warn!("Ignoring SSL_CERT_FILE/SSL_CERT_DIR roots: {err}");
+                })
+                .ok()
+        } else {
+            Some(CertEngine::new_with_extra_roots(roots, env_roots)?)
+        };
+
         Ok(Self {
             #[cfg(any(test, feature = "ffi-testing", feature = "dbg"))]
             test_only_root_ca_override: None,
             crypto_provider,
-            extra_roots: Some(cert_engine),
+            extra_roots,
         })
     }
 

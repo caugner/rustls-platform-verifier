@@ -46,6 +46,20 @@ a system CA bundle is unavailable.
 [openssl-probe]: https://github.com/alexcrichton/openssl-probe
 [webpki-roots]: https://github.com/rustls/webpki-roots
 
+## Environment variables
+
+The `SSL_CERT_FILE` (a PEM bundle) and `SSL_CERT_DIR` (a list of directories containing PEM files, separated by `:` on Unix and `;` on Windows)
+environment variables are read when a verifier is created:
+
+| OS                   | Behavior                                                                                                   |
+|----------------------|------------------------------------------------------------------------------------------------------------|
+| Linux / BSD          | Exclusive: if either is set, the system store is not used (as in [rustls-native-certs]).                   |
+| Windows, macOS, iOS  | Additive: the certificates are trusted in addition to the system store, like `Verifier::new_with_extra_roots`. |
+| Android              | Not supported.                                                                                             |
+
+Unreadable files or directories and invalid certificates are logged as warnings and skipped. On Windows the extra roots are only consulted
+when the system store cannot build a trusted chain.
+
 ## Deployment Considerations
 
 When choosing to use `rustls-platform-verifier` or another trust store option, these differences are important to consider. They

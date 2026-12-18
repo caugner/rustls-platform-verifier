@@ -40,6 +40,20 @@ fn system_time_to_cfdate(time: pki_types::UnixTime) -> Result<CFDate, TlsError> 
         .map(|epoch| CFDate::new(epoch as f64))
 }
 
+/// Roots from `SSL_CERT_FILE` / `SSL_CERT_DIR`, skipping any that Security.framework rejects.
+fn env_roots() -> Vec<SecCertificate> {
+    super::env::load_env_roots()
+        .into_iter()
+        .filter_map(|cert| match SecCertificate::from_der(&cert) {
+            Ok(cert) => Some(cert),
+            Err(err) => {
+                log::warn!("Ignoring invalid certificate from SSL_CERT_FILE/SSL_CERT_DIR: {err}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// A TLS certificate verifier that utilizes the Apple platform certificate facilities.
 #[derive(Debug)]
 pub struct Verifier {
@@ -55,10 +69,13 @@ pub struct Verifier {
 impl Verifier {
     /// Creates a new instance of a TLS certificate verifier that utilizes the Apple certificate
     /// facilities.
+    ///
+    /// Certificates from the `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables are trusted
+    /// in addition to the system roots. Problems loading them are logged and otherwise ignored.
     #[cfg_attr(docsrs, doc(cfg(all())))]
     pub fn new(crypto_provider: Arc<CryptoProvider>) -> Result<Self, TlsError> {
         Ok(Self {
-            extra_roots: Vec::new(),
+            extra_roots: env_roots(),
             #[cfg(any(test, feature = "ffi-testing", feature = "dbg"))]
             test_only_root_ca_override: None,
             crypto_provider,
@@ -68,19 +85,22 @@ impl Verifier {
     /// Creates a new instance of a TLS certificate verifier that utilizes the Apple certificate
     /// facilities with the addition of extra root certificates to trust.
     ///
+    /// Roots from the `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables are trusted as well.
+    ///
     /// See [Verifier::new] for the external requirements the verifier needs.
     #[cfg_attr(docsrs, doc(cfg(not(target_os = "android"))))]
     pub fn new_with_extra_roots(
         roots: impl IntoIterator<Item = pki_types::CertificateDer<'static>>,
         crypto_provider: Arc<CryptoProvider>,
     ) -> Result<Self, TlsError> {
-        let extra_roots = roots
+        let mut extra_roots = roots
             .into_iter()
             .map(|root| {
                 SecCertificate::from_der(&root)
                     .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        extra_roots.extend(env_roots());
         Ok(Self {
             extra_roots,
             #[cfg(any(test, feature = "ffi-testing", feature = "dbg"))]
